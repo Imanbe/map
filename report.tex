@@ -1,0 +1,503 @@
+\documentclass[12pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T2A]{fontenc}
+\usepackage[russian]{babel}
+\usepackage[margin=2cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{float}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{hyperref}
+
+\lstset{
+  language=Python,
+  basicstyle=\ttfamily\small,
+  keywordstyle=\color{blue!70!black},
+  stringstyle=\color{green!40!black},
+  frame=single,
+  breaklines=true,
+  columns=fullflexible,
+  showstringspaces=false,
+}
+
+\title{Многослойный персептрон\\[0.3em]\large Отчёт по проекту курса <<Введение в машинное обучение>>}
+\author{Студент: \underline{\hspace{6cm}}}
+\date{Декабрь 2026}
+
+\begin{document}
+
+\maketitle
+\tableofcontents
+\newpage
+
+\section{Постановка задачи}
+
+Требуется с нуля реализовать многослойный персептрон и обучить его решать задачу
+бинарной классификации: по 30 числовым характеристикам клеточных ядер, полученных
+тонкоигольной биопсией молочной железы, определить, является ли образование
+доброкачественным (B, benign) или злокачественным (M, malignant).
+
+Ограничения задания: библиотеки нейронных сетей (Keras, PyTorch и т.\,п.) не используются.
+Прямое распространение, обратное распространение ошибки и градиентный спуск написаны
+самостоятельно. Для матричных вычислений используется NumPy, для чтения таблиц~--- pandas,
+для графиков~--- matplotlib.
+
+\section{Анализ данных}
+
+\subsection{Структура набора}
+
+Файл \texttt{data.csv} не содержит заголовка и состоит из 569 строк и 32 столбцов:
+идентификатор образца, диагноз (B или M) и 30 признаков. Названия признаков взяты
+из описания набора Breast Cancer Wisconsin (Diagnostic) в репозитории UCI.
+Для каждого ядра измерены десять характеристик: radius, texture, perimeter, area,
+smoothness, compactness, concavity, concave points, symmetry, fractal dimension.
+Каждая характеристика представлена тремя величинами: \texttt{mean}~--- среднее по ядрам
+на изображении, \texttt{se}~--- стандартная ошибка, \texttt{worst}~--- среднее трёх наибольших значений.
+
+Идентификатор не несёт информации о диагнозе и исключён из входов сети.
+Диагноз является целевой переменной и кодируется как $B = 0$, $M = 1$.
+
+Проверка качества данных (скрипт \texttt{analyze.py}) показала:
+пропущенных значений нет, полностью повторяющихся строк нет, все признаки числовые.
+
+\subsection{Баланс классов}
+
+В наборе 357 доброкачественных образцов (62,7\,\%) и 212 злокачественных (37,3\,\%)
+(рис.~\ref{fig:classes}). Классы несбалансированы умеренно, поэтому специальные методы
+балансировки не применялись. Из баланса следует ориентир: модель, которая всегда
+отвечает <<B>>, получила бы точность 62,7\,\%. Обученная сеть должна заметно её превосходить.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.45\textwidth]{plots/classes.png}
+  \caption{Баланс классов}
+  \label{fig:classes}
+\end{figure}
+
+\subsection{Масштаб признаков}
+
+Признаки имеют сильно различающиеся масштабы. Например, среднее значение
+\texttt{area\_mean} равно 654,9 (от 143,5 до 2501), а \texttt{smoothness\_mean}~--- 0,096
+(от 0,053 до 0,163). Без приведения к единому масштабу признаки с большими значениями
+доминировали бы во взвешенных суммах нейронов, а градиентный спуск работал бы неустойчиво.
+Поэтому перед обучением выполняется стандартизация (раздел~\ref{sec:prep}).
+
+\subsection{Информативность признаков}
+
+На рис.~\ref{fig:dist} показаны распределения четырёх признаков отдельно для каждого класса.
+Признаки выбраны по величине разности средних значений классов, делённой на
+стандартное отклонение признака.
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.85\textwidth]{plots/distributions.png}
+  \caption{Распределения признаков по классам (зелёный~--- B, красный~--- M)}
+  \label{fig:dist}
+\end{figure}
+
+\begin{itemize}
+  \item \texttt{concave\_points\_worst} и \texttt{radius\_mean}~--- распределения классов почти
+        не пересекаются: злокачественные ядра крупнее и имеют больше вогнутых участков контура.
+        Это сильные признаки.
+  \item \texttt{texture\_mean}~--- распределения сдвинуты, но заметно перекрываются.
+  \item \texttt{fractal\_dimension\_mean}~--- распределения практически совпадают,
+        сам по себе признак почти не различает классы.
+\end{itemize}
+
+\subsection{Корреляции}
+
+Коэффициент корреляции Пирсона показывает силу линейной связи двух признаков:
+\[
+  r_{xy} = \frac{\frac{1}{n}\sum_{i=1}^{n}(x_i - \bar{x})(y_i - \bar{y})}{\sigma_x \sigma_y},
+  \qquad -1 \le r_{xy} \le 1.
+\]
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.6\textwidth]{plots/correlation.png}
+  \caption{Корреляционная матрица признаков группы mean}
+  \label{fig:corr}
+\end{figure}
+
+Radius, perimeter и area связаны почти функционально ($r \approx 0{,}99$): периметр и площадь
+определяются размером ядра. Compactness, concavity и concave points также сильно коррелируют.
+Часть признаков дублирует информацию, однако признаки не удалялись: данных немного,
+а нейронная сеть устойчива к избыточным входам.
+
+\subsection{Выводы анализа}
+
+\begin{enumerate}
+  \item Данные полные и чистые, дополнительная очистка не нужна.
+  \item Классы умеренно несбалансированы, базовая точность 62,7\,\%.
+  \item Многие признаки хорошо разделяют классы, поэтому можно ожидать высокую точность.
+  \item Признаки нужно масштабировать.
+  \item Признаки размера и формы сильно коррелируют между собой.
+\end{enumerate}
+
+\section{Подготовка данных}
+\label{sec:prep}
+
+\subsection{Разделение выборки}
+
+Программа \texttt{split.py} перемешивает номера строк случайной перестановкой
+и делит данные на обучающую (80\,\%, 455 образцов) и проверочную (20\,\%, 114 образцов) части.
+Генератор псевдослучайных чисел инициализируется фиксированным значением seed~$=42$,
+поэтому разбиение одинаково при каждом запуске. Доля класса M в частях составляет
+38,0\,\% и 34,2\,\% соответственно, то есть близка к доле во всём наборе.
+
+\begin{lstlisting}
+data = pd.read_csv(args.dataset, header=None, dtype=str)
+order = np.random.default_rng(args.seed).permutation(len(data))
+valid_size = round(len(data) * args.valid_part)
+valid = data.iloc[order[:valid_size]]
+train = data.iloc[order[valid_size:]]
+\end{lstlisting}
+
+На проверочной части сеть не обучается. Она используется только для оценки качества
+на новых данных и для обнаружения переобучения.
+
+\subsection{Стандартизация}
+
+Каждый признак $j$ приводится к нулевому среднему и единичному стандартному отклонению:
+\[
+  x'_{ij} = \frac{x_{ij} - \mu_j}{\sigma_j}.
+\]
+Параметры $\mu_j$ и $\sigma_j$ вычисляются \emph{только по обучающей выборке}
+и затем применяются к проверочной и к любым новым данным. Это исключает утечку информации
+из проверочной выборки в обучение. Значения $\mu$ и $\sigma$ сохраняются вместе с моделью.
+
+\section{Архитектура сети}
+
+\subsection{Нейрон и слой}
+
+Нейрон вычисляет взвешенную сумму входов со смещением и применяет функцию активации:
+\[
+  a = f\Bigl(\sum_{i=1}^{n} w_i x_i + b\Bigr).
+\]
+Полносвязный слой из $m$ нейронов с $n$ входами задаётся матрицей весов
+$W \in \mathbb{R}^{n \times m}$ и вектором смещений $b \in \mathbb{R}^{m}$.
+Для пакета из $N$ примеров $A_{\text{prev}} \in \mathbb{R}^{N \times n}$ слой вычисляется
+одним матричным умножением:
+\[
+  Z = A_{\text{prev}} W + b, \qquad A = f(Z) \in \mathbb{R}^{N \times m}.
+\]
+
+\subsection{Конфигурация по умолчанию}
+
+\begin{table}[H]
+  \centering
+  \begin{tabular}{lccc}
+    \toprule
+    Слой & Нейронов & Активация & Параметров \\
+    \midrule
+    Входной & 30 & --- & --- \\
+    Скрытый 1 & 24 & sigmoid & $30 \cdot 24 + 24 = 744$ \\
+    Скрытый 2 & 24 & sigmoid & $24 \cdot 24 + 24 = 600$ \\
+    Выходной & 2 & softmax & $24 \cdot 2 + 2 = 50$ \\
+    \midrule
+    Всего & & & 1394 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Архитектура сети по умолчанию}
+\end{table}
+
+Число и размеры скрытых слоёв задаются аргументом \texttt{--layer}, например
+\texttt{--layer 24 24 24}.
+
+\subsection{Функции активации}
+
+В скрытых слоях используется сигмоида:
+\[
+  \sigma(z) = \frac{1}{1 + e^{-z}}, \qquad \sigma'(z) = \sigma(z)\bigl(1 - \sigma(z)\bigr).
+\]
+Нелинейная активация необходима: композиция линейных слоёв является линейной функцией,
+и без активаций многослойная сеть была бы эквивалентна одному слою.
+
+На выходном слое применяется softmax, превращающий выходы в распределение вероятностей:
+\[
+  p_k = \frac{e^{z_k}}{\sum_{j} e^{z_j}}, \qquad 0 < p_k < 1, \quad \sum_k p_k = 1.
+\]
+Для численной устойчивости из $z$ вычитается максимальное значение по строке.
+Результат от этого не меняется, но исключается переполнение при вычислении экспоненты.
+Выход сети~--- пара $(p_B, p_M)$. Прогнозом является класс с наибольшей вероятностью.
+
+\subsection{Инициализация весов}
+
+Веса инициализируются случайно по схеме Xavier (Glorot) uniform, подходящей для сигмоиды:
+\[
+  W_{ij} \sim U\!\left(-\sqrt{\tfrac{6}{n_{\text{in}} + n_{\text{out}}}},\;
+                        \sqrt{\tfrac{6}{n_{\text{in}} + n_{\text{out}}}}\right),
+  \qquad b = 0.
+\]
+Случайные веса нарушают симметрию. При одинаковых начальных весах все нейроны слоя
+получали бы одинаковые градиенты и оставались бы копиями друг друга.
+Генератор использует seed, поэтому обучение воспроизводимо.
+
+\begin{lstlisting}
+def sigmoid(z):
+    return 1 / (1 + np.exp(-z))
+
+def softmax(z):
+    exp = np.exp(z - z.max(axis=1, keepdims=True))
+    return exp / exp.sum(axis=1, keepdims=True)
+
+def init_params(sizes, rng):
+    weights, biases = [], []
+    for n_in, n_out in zip(sizes[:-1], sizes[1:]):
+        limit = np.sqrt(6 / (n_in + n_out))
+        weights.append(rng.uniform(-limit, limit, (n_in, n_out)))
+        biases.append(np.zeros(n_out))
+    return weights, biases
+\end{lstlisting}
+
+\section{Обучение}
+
+\subsection{Прямое распространение}
+
+Обозначим $A^{(0)} = X$, а число слоёв весов~--- $L$. Тогда
+\[
+  Z^{(l)} = A^{(l-1)} W^{(l)} + b^{(l)}, \qquad
+  A^{(l)} =
+  \begin{cases}
+    \sigma\bigl(Z^{(l)}\bigr), & l < L, \\
+    \operatorname{softmax}\bigl(Z^{(l)}\bigr), & l = L.
+  \end{cases}
+\]
+Выходы всех слоёв сохраняются: они нужны для обратного распространения.
+
+\begin{lstlisting}
+def forward(X, weights, biases):
+    activations = [X]
+    for W, b in zip(weights[:-1], biases[:-1]):
+        activations.append(sigmoid(activations[-1] @ W + b))
+    activations.append(softmax(activations[-1] @ weights[-1] + biases[-1]))
+    return activations
+\end{lstlisting}
+
+\subsection{Функция потерь}
+
+Качество предсказаний оценивается бинарной кросс-энтропией по вероятности
+злокачественного класса $p_i = p_{M,i}$:
+\[
+  \mathcal{L} = -\frac{1}{N} \sum_{i=1}^{N}
+  \Bigl[ y_i \ln p_i + (1 - y_i) \ln (1 - p_i) \Bigr].
+\]
+Функция сильно штрафует уверенные ошибки: при $y = 1$ и $p = 0{,}5$ потери равны 0,69,
+а при $p = 0{,}01$~--- уже 4,6. Вероятности ограничиваются интервалом
+$[10^{-15},\, 1 - 10^{-15}]$, чтобы избежать $\ln 0$.
+
+Так как $p_B = 1 - p_M$, бинарная кросс-энтропия совпадает с категориальной кросс-энтропией
+для двух классов с one-hot метками $\mathbf{y}_i$:
+$\mathcal{L} = -\frac{1}{N}\sum_i \sum_k y_{ik} \ln p_{ik}$.
+
+\begin{lstlisting}
+def binary_cross_entropy(probs, y):
+    p = np.clip(probs[:, 1], 1e-15, 1 - 1e-15)
+    return -np.mean(y * np.log(p) + (1 - y) * np.log(1 - p))
+\end{lstlisting}
+
+\subsection{Обратное распространение ошибки}
+
+Цель~--- найти градиенты $\partial\mathcal{L}/\partial W^{(l)}$ и $\partial\mathcal{L}/\partial b^{(l)}$
+для всех слоёв. Для этого применяется правило дифференцирования сложной функции:
+ошибка передаётся от выходного слоя к входному.
+Введём обозначение $\delta^{(l)} = \partial\mathcal{L}/\partial Z^{(l)}$.
+
+\paragraph{Выходной слой.} Для одного примера $\mathcal{L} = -\sum_k y_k \ln p_k$,
+а производная softmax равна $\partial p_k / \partial z_j = p_k(\delta_{kj} - p_j)$.
+Отсюда
+\[
+  \frac{\partial \mathcal{L}}{\partial z_j}
+  = -\sum_k \frac{y_k}{p_k}\, p_k(\delta_{kj} - p_j)
+  = -y_j + p_j \sum_k y_k
+  = p_j - y_j.
+\]
+С учётом усреднения по пакету:
+\[
+  \delta^{(L)} = \frac{1}{N}\bigl(P - Y\bigr),
+\]
+где $P$~--- матрица вероятностей, $Y$~--- one-hot метки.
+
+\paragraph{Градиенты параметров слоя.} Так как $Z^{(l)} = A^{(l-1)} W^{(l)} + b^{(l)}$,
+\[
+  \frac{\partial \mathcal{L}}{\partial W^{(l)}} = \bigl(A^{(l-1)}\bigr)^{\!\top} \delta^{(l)},
+  \qquad
+  \frac{\partial \mathcal{L}}{\partial b^{(l)}} = \sum_{i=1}^{N} \delta^{(l)}_{i}.
+\]
+
+\paragraph{Передача ошибки на предыдущий слой.} Ошибка распределяется по тем же связям
+и умножается на производную сигмоиды:
+\[
+  \delta^{(l-1)} = \bigl(\delta^{(l)} \bigl(W^{(l)}\bigr)^{\!\top}\bigr)
+  \odot A^{(l-1)} \odot \bigl(1 - A^{(l-1)}\bigr),
+\]
+где $\odot$~--- поэлементное умножение.
+
+\begin{lstlisting}
+def backward(activations, y, weights):
+    delta = (activations[-1] - np.eye(2)[y]) / len(y)
+    grads_w, grads_b = [], []
+    for i in reversed(range(len(weights))):
+        grads_w.insert(0, activations[i].T @ delta)
+        grads_b.insert(0, delta.sum(axis=0))
+        if i > 0:
+            a = activations[i]
+            delta = (delta @ weights[i].T) * a * (1 - a)
+    return grads_w, grads_b
+\end{lstlisting}
+
+\paragraph{Проверка корректности.} Аналитические градиенты сравнивались с численными,
+вычисленными по центральной разности
+$\frac{\mathcal{L}(w + \varepsilon) - \mathcal{L}(w - \varepsilon)}{2\varepsilon}$,
+$\varepsilon = 10^{-6}$, для весов всех трёх слоёв. Значения совпали до восьми знаков
+(например, $-0{,}00763210$ в обоих случаях), что подтверждает правильность реализации.
+
+\subsection{Градиентный спуск}
+
+Антиградиент указывает направление наискорейшего убывания функции потерь,
+поэтому параметры сдвигаются против градиента с шагом $\eta$ (learning rate):
+\[
+  W^{(l)} \leftarrow W^{(l)} - \eta \frac{\partial \mathcal{L}}{\partial W^{(l)}},
+  \qquad
+  b^{(l)} \leftarrow b^{(l)} - \eta \frac{\partial \mathcal{L}}{\partial b^{(l)}}.
+\]
+Используется мини-пакетный градиентный спуск. В начале каждой эпохи обучающая выборка
+перемешивается и делится на пакеты по \texttt{batch\_size} примеров. После каждого пакета
+выполняются прямой проход, обратное распространение и обновление параметров.
+После эпохи вычисляются потери и точность на обучающей и проверочной выборках.
+
+\begin{lstlisting}
+for epoch in range(1, args.epochs + 1):
+    order = rng.permutation(len(X_train))
+    for start in range(0, len(order), args.batch_size):
+        batch = order[start:start + args.batch_size]
+        activations = forward(X_train[batch], weights, biases)
+        grads_w, grads_b = backward(activations, y_train[batch], weights)
+        for i in range(len(weights)):
+            weights[i] -= args.learning_rate * grads_w[i]
+            biases[i] -= args.learning_rate * grads_b[i]
+\end{lstlisting}
+
+\section{Программы}
+
+\begin{itemize}
+  \item \texttt{analyze.py}~--- анализ данных и построение графиков.
+  \item \texttt{split.py}~--- разделение данных; параметры \texttt{--dataset}, \texttt{--valid\_part},
+        \texttt{--seed}.
+  \item \texttt{network.py}~--- реализация сети: активации, инициализация, прямой проход,
+        функция потерь, обратное распространение.
+  \item \texttt{train.py}~--- обучение; параметры \texttt{--layer}, \texttt{--epochs},
+        \texttt{--learning\_rate}, \texttt{--batch\_size}, \texttt{--seed}, \texttt{--train},
+        \texttt{--valid}, \texttt{--model}. Выводит метрики на каждой эпохе, сохраняет модель
+        (архитектуру, веса, смещения, параметры стандартизации) в \texttt{model.npz}
+        и строит кривые обучения.
+  \item \texttt{predict.py}~--- загружает модель, выполняет прогноз на заданном наборе
+        и оценивает его бинарной кросс-энтропией.
+\end{itemize}
+
+Пример запуска:
+\begin{lstlisting}[language=bash]
+python split.py
+python train.py --layer 24 24 --epochs 100 --learning_rate 0.1 --batch_size 16
+python predict.py --dataset data_validation.csv --model model.npz
+\end{lstlisting}
+
+\section{Результаты}
+
+\subsection{Кривые обучения}
+
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=\textwidth]{plots/learning_curves.png}
+  \caption{Потери и точность на обучающей и проверочной выборках}
+  \label{fig:curves}
+\end{figure}
+
+Обе функции потерь быстро снижаются за первые 10 эпох. Минимум потерь на проверке
+(0,091) достигается около 23-й эпохи. Дальше потери на обучении продолжают уменьшаться,
+а на проверке слегка растут, до 0,105: это признак лёгкого переобучения.
+Точность на проверке при этом остаётся около 96,5\,\%. Бороться с переобучением можно
+ранней остановкой, уменьшением размера сети или регуляризацией.
+
+\subsection{Итоговые метрики}
+
+\begin{table}[H]
+  \centering
+  \begin{tabular}{lcc}
+    \toprule
+    & Обучающая (455) & Проверочная (114) \\
+    \midrule
+    Бинарная кросс-энтропия & 0,0363 & 0,1051 \\
+    Точность & 99,34\,\% & 96,49\,\% \\
+    \bottomrule
+  \end{tabular}
+  \caption{Метрики модели по умолчанию после 100 эпох}
+\end{table}
+
+Матрица ошибок на проверочной выборке:
+
+\begin{table}[H]
+  \centering
+  \begin{tabular}{lcc}
+    \toprule
+    & Прогноз B & Прогноз M \\
+    \midrule
+    Истинно B (75) & 74 & 1 \\
+    Истинно M (39) & 3 & 36 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Матрица ошибок (проверочная выборка)}
+\end{table}
+
+Сеть ошиблась на 4 образцах из 114. Три из них~--- злокачественные образования,
+классифицированные как доброкачественные: полнота для класса M равна $36/39 \approx 92{,}3\,\%$.
+Для медицинской задачи такие ошибки наиболее опасны. При необходимости их число можно снизить,
+уменьшив порог вероятности $p_M$, при котором образец относится к классу M, ценой роста
+ложных срабатываний.
+
+\subsection{Эксперименты с параметрами}
+
+\begin{table}[H]
+  \centering
+  \small
+  \begin{tabular}{lccccccc}
+    \toprule
+    Скрытые слои & $\eta$ & batch & эпох & loss & val\_loss & acc & val\_acc \\
+    \midrule
+    24 24 (по умолчанию) & 0,1 & 16 & 100 & 0,0363 & 0,1051 & 0,993 & 0,965 \\
+    24 24 24 (пример задания) & 0,0314 & 8 & 84 & 0,0439 & 0,1142 & 0,991 & 0,956 \\
+    32 16 8 & 0,1 & 16 & 100 & 0,0357 & 0,1127 & 0,993 & 0,965 \\
+    8 8 & 0,1 & 16 & 100 & 0,0362 & 0,1015 & 0,993 & 0,965 \\
+    24 24 & 0,1 & 16 & 25 & 0,0575 & 0,0912 & 0,987 & 0,965 \\
+    24 24 & 0,01 & 16 & 100 & 0,0993 & 0,1218 & 0,974 & 0,974 \\
+    24 24 & 2 & 16 & 100 & 0,0002 & 0,2114 & 1,000 & 0,965 \\
+    \bottomrule
+  \end{tabular}
+  \caption{Результаты обучения при разных параметрах}
+\end{table}
+
+Наблюдения:
+\begin{itemize}
+  \item Размер сети слабо влияет на качество: задача хорошо разделима, и даже сеть \texttt{8 8}
+        достигает той же точности.
+  \item При остановке на 25-й эпохе потери на проверке минимальны (0,091). Это подтверждает,
+        что дальнейшее обучение даёт лишь лёгкое переобучение.
+  \item При малом шаге $\eta = 0{,}01$ обучение идёт медленнее, и за 100 эпох потери
+        остаются выше.
+  \item При большом шаге $\eta = 2$ сеть идеально запоминает обучающую выборку
+        (loss $\approx 0$), но потери на проверке вдвое выше: выраженное переобучение.
+\end{itemize}
+
+\section{Заключение}
+
+Реализован с нуля многослойный персептрон с настраиваемым числом и размером скрытых слоёв,
+сигмоидной активацией и softmax на выходе. Обучение выполняется методом обратного
+распространения ошибки и мини-пакетным градиентным спуском с бинарной кросс-энтропией
+в качестве функции потерь. Корректность градиентов подтверждена численной проверкой.
+Модель с конфигурацией по умолчанию верно классифицирует 96,5\,\% образцов
+проверочной выборки, что значительно выше базового уровня 62,7\,\%.
+
+\end{document}
