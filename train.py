@@ -9,7 +9,7 @@ from network import backward, evaluate, forward, init_params
 
 
 def plot_curves(history, path):
-    """Сохраняет и показывает кривые потерь и точности."""
+    """Сохраняет и показывает кривые потерь и точности"""
     fig, (ax_loss, ax_acc) = plt.subplots(1, 2, figsize=(12, 4.5))
     for ax, key, title in [(ax_loss, "loss", "Потери"), (ax_acc, "acc", "Точность")]:
         ax.plot(history[key], label=f"training {key}")
